@@ -107,3 +107,20 @@
     });
   };
 })();
+
+// تصدير الأسعار لصفحة العميل
+(function () {
+  const btn = document.createElement('button');
+  btn.className = 'btn secondary';
+  btn.type = 'button';
+  btn.textContent = 'تصدير الأسعار للعملاء';
+  btn.onclick = () => {
+    const list = products.filter(p => p.barcode).map(p => ({ barcode: p.barcode, name: p.name, price: p.price }));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(list)], { type: 'application/json' }));
+    a.download = 'prices.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  document.getElementById('bk-save').parentElement.appendChild(btn);
+})();
