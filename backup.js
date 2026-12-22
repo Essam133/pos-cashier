@@ -124,3 +124,64 @@
   };
   document.getElementById('bk-save').parentElement.appendChild(btn);
 })();
+
+// الإدخال السريع بالباركود
+(function () {
+  const el = id => document.getElementById(id);
+
+  async function intake(code) {
+    code = code.trim();
+    if (!code) return;
+    switchTab('inv');
+    const found = products.find(p => p.barcode === code);
+    if (found) {
+      editProduct(found.id);
+      el('p-qty').select();
+      return;
+    }
+    resetProductForm();
+    el('p-barcode').value = code;
+    el('p-name').focus();
+    try {
+      const r = await fetch('https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) + '.json?fields=product_name,product_name_ar,brands');
+      const p = (await r.json()).product;
+      const name = p && (p.product_name_ar || p.product_name);
+      if (name && el('p-barcode').value === code && !el('p-name').value) {
+        el('p-name').value = (name + ' ' + (p.brands || '')).trim();
+        el('p-price').focus();
+      }
+    } catch (_) {}
+  }
+
+  // الكاميرا
+  const oldDetected = window.onBarcodeDetected;
+  window.onBarcodeDetected = function (text) {
+    const code = String(text || '').trim();
+    if (code && (scannerTarget === 'inv' || !products.some(p => p.barcode === code))) {
+      playBeep();
+      closeScanner();
+      intake(code);
+    } else {
+      oldDetected(text);
+    }
+  };
+
+  // قارئ البلوتوث (بيدوس إدخال بعد الكود)
+  const onEnter = (id, fn) => el(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); fn(el(id).value); }
+  });
+  onEnter('p-barcode', intake);
+  onEnter('pos-search', v => {
+    if (/^\d{6,}$/.test(v.trim()) && !products.some(p => p.barcode === v.trim())) {
+      el('pos-search').value = '';
+      intake(v);
+    }
+  });
+  onEnter('p-name', () => el('p-price').focus());
+  onEnter('p-price', () => el('p-qty').focus());
+  onEnter('p-qty', () => {
+    const ok = el('p-name').value.trim() && el('p-price').value && el('p-qty').value;
+    saveProduct();
+    if (ok) el('p-barcode').focus();
+  });
+})();
