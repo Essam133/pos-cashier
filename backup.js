@@ -13,7 +13,7 @@
   document.getElementById('view-rep').prepend(card);
 
   document.getElementById('bk-save').onclick = () => {
-    const blob = new Blob([JSON.stringify({ products, sales })], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ products, sales, debtPayments: JSON.parse(localStorage.getItem('pos_debt_payments') || '[]') })], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'cashier-backup-' + new Date().toISOString().slice(0, 10) + '.json';
@@ -31,6 +31,7 @@
       if (confirm('هيتم استبدال المخزن والفواتير الحالية بالنسخة. موافق؟')) {
         products = data.products;
         sales = data.sales;
+        localStorage.setItem('pos_debt_payments', JSON.stringify(data.debtPayments || []));
         saveData();
         clearCart();
         renderPosProducts();
@@ -264,5 +265,85 @@
     const low = products.filter(p => p.qty <= 5);
     low.forEach(p => line('• ' + p.name + ': ' + p.qty));
     if (!low.length) line('مفيش نواقص');
+  };
+})();
+
+// المرحلة التانية: الآجل وواتساب والمرتجع
+(function () {
+  const el = id => document.getElementById(id);
+  const make = (tag, props) => Object.assign(document.createElement(tag), props);
+  const button = (text, fn) => make('button', { type: 'button', className: 'btn secondary', textContent: text, onclick: fn });
+  const paidList = () => JSON.parse(localStorage.getItem('pos_debt_payments') || '[]');
+  const openChat = (phone, text) => {
+    const n = String(phone || '').replace(/\D/g, '').replace(/^0(?=1)/, '20');
+    window.open('https://wa.me/' + n + '?text=' + encodeURIComponent(text), '_blank');
+  };
+  const sendSale = s => openChat(s.phone, 'كاشير المحل\nفاتورة #' + s.id + '\n' + s.date + '\n' +
+    s.items.map(i => i.name + ' × ' + i.qty + ' = ' + (i.price * i.qty).toFixed(2)).join('\n') +
+    (s.discount ? '\nالخصم: ' + s.discount : '') + '\nالإجمالي: ' + s.total.toFixed(2));
+
+  const select = document.querySelector('#view-pos select');
+  select.add(new Option('طريقة الدفع: آجل', 'آجل'));
+  const customer = make('input', { placeholder: 'اسم العميل (لازم في الآجل)' });
+  const phone = make('input', { type: 'tel', placeholder: 'رقم واتساب (اختياري)' });
+  select.before(customer, phone);
+
+  const oldCheckout = window.checkout;
+  window.checkout = function () {
+    const count = sales.length, name = customer.value.trim();
+    if (select.value === 'آجل' && !name) return showPosStatus('اكتب اسم العميل', true);
+    oldCheckout();
+    if (sales.length === count) return;
+    sales[0].customer = name;
+    sales[0].phone = phone.value.trim();
+    saveData();
+    customer.value = phone.value = '';
+  };
+  document.querySelector('[onclick="checkout()"]').parentElement.appendChild(
+    button('واتساب', () => sales[0] && sales[0].items.length ? sendSale(sales[0]) : showPosStatus('مفيش فاتورة', true)));
+
+  function giveBack(s) {
+    if (!confirm('ترجيع الفاتورة كلها (' + s.total.toFixed(2) + ')؟')) return;
+    s.items.forEach(i => { const p = products.find(x => x.id === i.id); if (p) p.qty += i.qty; });
+    Object.assign(s, { returnedTotal: s.total, returnedItems: s.items, items: [], total: 0, discount: 0 });
+    saveData();
+    renderReports();
+    renderPosProducts();
+  }
+
+  const debts = make('div', { className: 'card' });
+  el('view-rep').prepend(debts);
+  const oldRep = window.renderReports;
+  window.renderReports = function () {
+    oldRep();
+    document.querySelectorAll('#sales-body tr').forEach((row, i) => {
+      const s = sales[i];
+      if (s.returnedItems) return row.cells[0].append(make('div', { textContent: 'مرتجع' }));
+      const box = make('div', { className: 'actions' });
+      box.append(button('واتساب', () => sendSale(s)), button('مرتجع', () => giveBack(s)));
+      row.cells[0].append(box);
+    });
+
+    const book = {};
+    sales.filter(s => s.payment === 'آجل').forEach(s => {
+      const c = book[s.customer] || (book[s.customer] = { due: 0, phone: '' });
+      c.due += s.total;
+      c.phone = c.phone || s.phone;
+    });
+    paidList().forEach(x => { if (book[x.name]) book[x.name].due -= x.amount; });
+    debts.textContent = '';
+    debts.append(make('h3', { textContent: 'دفتر الآجل' }));
+    Object.entries(book).filter(([, c]) => Math.abs(c.due) > 0.004).forEach(([name, c]) => {
+      const box = make('div', { className: 'actions' });
+      box.append(make('strong', { textContent: name + (c.due > 0 ? ' عليه ' : ' له ') + Math.abs(c.due).toFixed(2) }),
+        button('سداد', () => {
+          const amount = Number(prompt('المبلغ المدفوع من ' + name));
+          if (!(amount > 0)) return;
+          localStorage.setItem('pos_debt_payments', JSON.stringify([...paidList(), { name, amount, at: Date.now() }]));
+          renderReports();
+        }),
+        button('تذكير', () => openChat(c.phone, 'أهلاً ' + name + '، المتبقي عليك ' + c.due.toFixed(2) + ' جنيه. شكراً.')));
+      debts.append(box);
+    });
   };
 })();
