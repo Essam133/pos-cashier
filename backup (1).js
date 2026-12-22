@@ -1,0 +1,78 @@
+(function () {
+  // إصلاح: زرار كاميرا البيع يضيف للفاتورة دايماً
+  const cam = document.querySelector('[onclick="openScanner()"]');
+  if (cam) cam.addEventListener('click', () => { scannerTarget = 'pos'; }, true);
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = '<h3 style="margin-top:0">النسخة الاحتياطية</h3>' +
+    '<div class="actions">' +
+    '<button class="btn" type="button" id="bk-save">حفظ نسخة</button>' +
+    '<button class="btn secondary" type="button" id="bk-load">استرجاع نسخة</button>' +
+    '</div><input id="bk-file" type="file" class="hidden">';
+  document.getElementById('view-rep').prepend(card);
+
+  document.getElementById('bk-save').onclick = () => {
+    const blob = new Blob([JSON.stringify({ products, sales })], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cashier-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const file = document.getElementById('bk-file');
+  document.getElementById('bk-load').onclick = () => file.click();
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    try {
+      const data = JSON.parse(await file.files[0].text());
+      if (!Array.isArray(data.products) || !Array.isArray(data.sales)) throw new Error();
+      if (confirm('هيتم استبدال المخزن والفواتير الحالية بالنسخة. موافق؟')) {
+        products = data.products;
+        sales = data.sales;
+        saveData();
+        clearCart();
+        renderPosProducts();
+        renderInventory();
+        renderReports();
+        alert('تم استرجاع النسخة');
+      }
+    } catch (_) {
+      alert('الملف ده مش نسخة احتياطية صحيحة');
+    }
+    file.value = '';
+  };
+})();
+
+// طباعة الفاتورة على طابعة حرارية 58 مم
+(function () {
+  const style = document.createElement('style');
+  style.textContent = '#receipt{display:none}' +
+    '@media print{@page{size:58mm auto;margin:0}body>*{display:none!important}' +
+    'body{background:#fff}body>#receipt{display:block!important;width:48mm;margin:0 auto;color:#000;font-size:11px}' +
+    '#receipt h2{font-size:14px;text-align:center;margin:4px 0}#receipt table{font-size:11px}' +
+    '#receipt th,#receipt td{padding:2px 0;border-bottom:1px dashed #000}}';
+  document.head.appendChild(style);
+
+  const receipt = document.createElement('div');
+  receipt.id = 'receipt';
+  document.body.appendChild(receipt);
+
+  const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+  const btn = document.createElement('button');
+  btn.className = 'btn secondary';
+  btn.type = 'button';
+  btn.textContent = 'طباعة آخر فاتورة';
+  btn.onclick = () => {
+    const s = sales[0];
+    if (!s) return showPosStatus('مفيش فواتير لسه', true);
+    receipt.innerHTML = '<h2>كاشير المحل</h2><div>فاتورة #' + esc(s.id) + '</div><div>' + esc(s.date) + '</div>' +
+      '<table><tr><th>الصنف</th><th>الكمية</th><th>السعر</th></tr>' +
+      s.items.map(i => '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.qty) + '</td><td>' + (i.price * i.qty).toFixed(2) + '</td></tr>').join('') +
+      '</table><h2>الإجمالي: ' + Number(s.total).toFixed(2) + '</h2><div style="text-align:center">شكراً لزيارتكم</div>';
+    window.print();
+  };
+  document.querySelector('[onclick="checkout()"]').parentElement.appendChild(btn);
+})();
