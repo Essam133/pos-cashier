@@ -13,7 +13,7 @@
   document.getElementById('view-rep').prepend(card);
 
   document.getElementById('bk-save').onclick = () => {
-    const blob = new Blob([JSON.stringify({ products, sales, debtPayments: JSON.parse(localStorage.getItem('pos_debt_payments') || '[]') })], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ products, sales, expenses: JSON.parse(localStorage.getItem('pos_expenses') || '[]'), debtPayments: JSON.parse(localStorage.getItem('pos_debt_payments') || '[]') })], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'cashier-backup-' + new Date().toISOString().slice(0, 10) + '.json';
@@ -31,6 +31,7 @@
       if (confirm('هيتم استبدال المخزن والفواتير الحالية بالنسخة. موافق؟')) {
         products = data.products;
         sales = data.sales;
+        localStorage.setItem('pos_expenses', JSON.stringify(data.expenses || []));
         localStorage.setItem('pos_debt_payments', JSON.stringify(data.debtPayments || []));
         saveData();
         clearCart();
@@ -116,7 +117,7 @@
   btn.type = 'button';
   btn.textContent = 'تصدير الأسعار للعملاء';
   btn.onclick = () => {
-    const list = products.filter(p => p.barcode).map(p => ({ barcode: p.barcode, name: p.name, price: p.price }));
+    const list = products.filter(p => p.barcode && !p.weighed).map(p => ({ barcode: p.barcode, name: p.name, price: p.price }));
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(list)], { type: 'application/json' }));
     a.download = 'prices.json';
@@ -210,7 +211,7 @@
       const plus = make('button', { className: 'btn secondary', textContent: '+' });
       plus.onclick = () => addToCart(cart[i].id);
       const minus = make('button', { className: 'btn secondary', textContent: '−' });
-      minus.onclick = () => { if (!--cart[i].qty) cart.splice(i, 1); renderCart(); };
+      minus.onclick = () => { if ((cart[i].qty -= 1) <= 0) cart.splice(i, 1); renderCart(); };
       row.cells[1].prepend(plus);
       row.cells[1].append(minus);
     });
@@ -339,11 +340,122 @@
         button('سداد', () => {
           const amount = Number(prompt('المبلغ المدفوع من ' + name));
           if (!(amount > 0)) return;
-          localStorage.setItem('pos_debt_payments', JSON.stringify([...paidList(), { name, amount, at: Date.now() }]));
+          localStorage.setItem('pos_expenses', JSON.stringify(data.expenses || []));
+        localStorage.setItem('pos_debt_payments', JSON.stringify([...paidList(), { name, amount, at: Date.now() }]));
           renderReports();
         }),
         button('تذكير', () => openChat(c.phone, 'أهلاً ' + name + '، المتبقي عليك ' + c.due.toFixed(2) + ' جنيه. شكراً.')));
       debts.append(box);
     });
+  };
+})();
+
+// المرحلة التالتة: الوزن وQR الفاتورة والمصروفات وكلمة السر
+(function () {
+  const el = id => document.getElementById(id);
+  const make = (tag, props) => Object.assign(document.createElement(tag), props);
+  const button = (text, fn) => make('button', { type: 'button', className: 'btn secondary', textContent: text, onclick: fn });
+  const read = key => JSON.parse(localStorage.getItem(key) || '[]');
+  const round = n => Math.round(n * 1000) / 1000;
+
+  const weighed = make('input', { type: 'checkbox' });
+  weighed.style.width = 'auto';
+  const label = make('label');
+  label.append(weighed, ' يتباع بالوزن (السعر للكيلو)');
+  el('p-cost').after(label);
+  el('p-qty').step = 'any';
+  const oldSave = window.saveProduct;
+  window.saveProduct = function () {
+    const id = el('p-id').value, qty = Number(el('p-qty').value), w = weighed.checked, before = products.slice();
+    oldSave();
+    const item = products.find(p => !before.includes(p) && (!id || p.id === id));
+    if (item) { item.qty = qty; item.weighed = w; saveData(); renderInventory(); renderPosProducts(); }
+  };
+  const oldEdit = window.editProduct;
+  window.editProduct = id => { oldEdit(id); weighed.checked = !!(products.find(p => p.id === id) || {}).weighed; };
+  const oldReset = window.resetProductForm;
+  window.resetProductForm = () => { oldReset(); weighed.checked = false; };
+
+  const oldAdd = window.addToCart;
+  window.addToCart = function (id) {
+    const p = products.find(x => x.id === id);
+    if (!p || !p.weighed) return oldAdd(id);
+    const w = Number(prompt('الوزن بالكيلو (مثال: 0.25) - ' + p.name));
+    if (!(w > 0)) return;
+    const line = cart.find(c => c.id === id);
+    const total = round(w + (line ? line.qty : 0));
+    if (total > p.qty) return showPosStatus('الكمية أكبر من المتاح', true);
+    if (line) line.qty = total; else cart.push({ id, name: p.name, price: Number(p.price), qty: w });
+    renderCart();
+  };
+  const oldCheckout = window.checkout;
+  window.checkout = function () {
+    oldCheckout();
+    products.forEach(p => { p.qty = round(p.qty); });
+    saveData();
+    renderPosProducts();
+  };
+
+  const oldDetected = window.onBarcodeDetected;
+  window.onBarcodeDetected = function (text) {
+    if (!String(text).startsWith('INV:')) return oldDetected(text);
+    if (el('scanner-modal').classList.contains('hidden')) return;
+    closeScanner();
+    playBeep();
+    try {
+      let missing = 0;
+      JSON.parse(text.slice(4)).forEach(([code, qty]) => {
+        const p = products.find(x => x.barcode === code);
+        if (!p) return missing++;
+        for (let i = 0; i < (p.weighed ? 1 : Math.min(qty, 100)); i++) addToCart(p.id);
+      });
+      showPosStatus(missing ? 'فيه أصناف مش موجودة: ' + missing : 'تمت إضافة فاتورة العميل، راجع الأعداد', !!missing);
+    } catch (_) {
+      showPosStatus('كود الفاتورة غير صحيح', true);
+    }
+  };
+
+  const day = make('div', { className: 'card' });
+  el('view-rep').prepend(day);
+  const oldRep = window.renderReports;
+  window.renderReports = function () {
+    oldRep();
+    const isToday = t => new Date(t).toDateString() === new Date().toDateString();
+    const sum = (list, key) => list.reduce((s, x) => s + x[key], 0);
+    const today = sales.filter(s => isToday(s.id));
+    const spent = sum(read('pos_expenses').filter(x => isToday(x.at)), 'amount');
+    const collected = sum(read('pos_debt_payments').filter(x => isToday(x.at)), 'amount');
+    const by = m => sum(today.filter(s => (s.payment || 'نقدي') === m), 'total');
+    day.textContent = '';
+    const line = t => day.append(make('div', { textContent: t }));
+    day.append(make('h3', { textContent: 'تقفيل اليوم' }));
+    ['نقدي', 'فيزا', 'إنستاباي', 'محفظة إلكترونية', 'آجل'].forEach(m => line(m + ': ' + by(m).toFixed(2)));
+    line('سداد آجل: ' + collected.toFixed(2));
+    line('المصروفات: ' + spent.toFixed(2));
+    day.append(make('strong', { textContent: 'المفروض في الدرج: ' + (by('نقدي') + collected - spent).toFixed(2) }));
+    const box = make('div', { className: 'actions' });
+    box.append(button('إضافة مصروف', () => {
+      const note = prompt('المصروف في إيه؟');
+      const amount = Number(note && prompt('المبلغ'));
+      if (!(amount > 0)) return;
+      localStorage.setItem('pos_expenses', JSON.stringify([...read('pos_expenses'), { note, amount, at: Date.now() }]));
+      renderReports();
+    }), button('كلمة السر', () => {
+      const pin = prompt('كلمة سر جديدة (سيبها فاضية للإلغاء)');
+      if (pin !== null) localStorage.setItem('pos_pin', pin.trim());
+    }));
+    day.append(box);
+  };
+
+  let open = false;
+  const oldTab = window.switchTab;
+  window.switchTab = function (tab) {
+    const pin = localStorage.getItem('pos_pin');
+    if (tab === 'pos') open = false;
+    else if (pin && !open) {
+      if (prompt('كلمة السر') !== pin) return;
+      open = true;
+    }
+    oldTab(tab);
   };
 })();
