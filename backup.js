@@ -68,11 +68,42 @@
   btn.onclick = () => {
     const s = sales[0];
     if (!s) return showPosStatus('مفيش فواتير لسه', true);
-    receipt.innerHTML = '<h2>كاشير المحل</h2><div>فاتورة #' + esc(s.id) + '</div><div>' + esc(s.date) + '</div>' +
+    receipt.innerHTML = '<h2>كاشير المحل</h2><div>فاتورة #' + esc(s.id) + '</div><div>' + esc(s.date) + '</div><div>طريقة الدفع: ' + esc(s.payment || 'نقدي') + '</div>' +
       '<table><tr><th>الصنف</th><th>الكمية</th><th>السعر</th></tr>' +
       s.items.map(i => '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.qty) + '</td><td>' + (i.price * i.qty).toFixed(2) + '</td></tr>').join('') +
       '</table><h2>الإجمالي: ' + Number(s.total).toFixed(2) + '</h2><div style="text-align:center">شكراً لزيارتكم</div>';
     window.print();
   };
   document.querySelector('[onclick="checkout()"]').parentElement.appendChild(btn);
+})();
+
+// طريقة الدفع
+(function () {
+  const select = document.createElement('select');
+  select.style.cssText = 'width:100%;padding:10px;margin-bottom:8px;border-radius:8px;border:1px solid var(--border);font-size:1rem';
+  ['نقدي', 'فيزا', 'إنستاباي', 'محفظة إلكترونية'].forEach(m => select.add(new Option('طريقة الدفع: ' + m, m)));
+  const paid = document.getElementById('paid-amount');
+  paid.before(select);
+
+  const oldCheckout = window.checkout;
+  window.checkout = function () {
+    const count = sales.length;
+    oldCheckout();
+    if (sales.length > count) {
+      sales[0].payment = select.value;
+      saveData();
+      select.value = 'نقدي';
+    }
+  };
+
+  const oldReports = window.renderReports;
+  window.renderReports = function () {
+    oldReports();
+    document.querySelectorAll('#sales-body tr').forEach((row, i) => {
+      const line = document.createElement('div');
+      line.className = 'muted';
+      line.textContent = sales[i].payment || 'نقدي';
+      row.cells[2].appendChild(line);
+    });
+  };
 })();
