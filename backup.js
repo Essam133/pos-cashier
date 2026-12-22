@@ -71,7 +71,7 @@
     receipt.innerHTML = '<h2>كاشير المحل</h2><div>فاتورة #' + esc(s.id) + '</div><div>' + esc(s.date) + '</div><div>طريقة الدفع: ' + esc(s.payment || 'نقدي') + '</div>' +
       '<table><tr><th>الصنف</th><th>الكمية</th><th>السعر</th></tr>' +
       s.items.map(i => '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.qty) + '</td><td>' + (i.price * i.qty).toFixed(2) + '</td></tr>').join('') +
-      '</table><h2>الإجمالي: ' + Number(s.total).toFixed(2) + '</h2><div style="text-align:center">شكراً لزيارتكم</div>';
+      '</table>' + (s.discount ? '<div>الخصم: ' + esc(s.discount) + '</div>' : '') + '<h2>الإجمالي: ' + Number(s.total).toFixed(2) + '</h2><div style="text-align:center">شكراً لزيارتكم</div>';
     window.print();
   };
   document.querySelector('[onclick="checkout()"]').parentElement.appendChild(btn);
@@ -184,4 +184,85 @@
     saveProduct();
     if (ok) el('p-barcode').focus();
   });
+})();
+
+// المرحلة الأولى: الكمية والخصم والربح والنواقص
+(function () {
+  const el = id => document.getElementById(id);
+  const make = (tag, props) => Object.assign(document.createElement(tag), props);
+  const gross = () => cart.reduce((s, i) => s + i.price * i.qty, 0);
+
+  const discount = make('input', { type: 'number', min: '0', step: '0.01', placeholder: 'الخصم (جنيه)' });
+  el('paid-amount').before(discount);
+  const off = () => Math.min(Math.max(Number(discount.value) || 0, 0), gross());
+  window.calcChange = () => {
+    const net = gross() - off();
+    el('cart-total').textContent = net.toFixed(2);
+    el('change-amount').textContent = Math.max(0, Number(el('paid-amount').value) - net).toFixed(2);
+  };
+  discount.oninput = () => calcChange();
+
+  const oldCart = window.renderCart;
+  window.renderCart = function () {
+    oldCart();
+    document.querySelectorAll('#cart-body tr').forEach((row, i) => {
+      const plus = make('button', { className: 'btn secondary', textContent: '+' });
+      plus.onclick = () => addToCart(cart[i].id);
+      const minus = make('button', { className: 'btn secondary', textContent: '−' });
+      minus.onclick = () => { if (!--cart[i].qty) cart.splice(i, 1); renderCart(); };
+      row.cells[1].prepend(plus);
+      row.cells[1].append(minus);
+    });
+  };
+
+  const oldClear = window.clearCart;
+  window.clearCart = function () { discount.value = ''; oldClear(); };
+
+  const oldCheckout = window.checkout;
+  window.checkout = function () {
+    const count = sales.length, d = off();
+    oldCheckout();
+    if (sales.length === count) return;
+    const sale = sales[0];
+    sale.discount = d;
+    sale.total -= d;
+    sale.items.forEach(i => { i.cost = (products.find(p => p.id === i.id) || {}).cost; });
+    saveData();
+  };
+
+  const cost = make('input', { id: 'p-cost', type: 'number', step: '0.01', placeholder: 'سعر الشرا (للربح)' });
+  el('p-qty').after(cost);
+  const oldSave = window.saveProduct;
+  window.saveProduct = function () {
+    const id = el('p-id').value, value = cost.value, before = products.slice();
+    oldSave();
+    const item = products.find(p => !before.includes(p) && (!id || p.id === id));
+    if (item && value !== '') { item.cost = Number(value); saveData(); }
+  };
+  const oldEdit = window.editProduct;
+  window.editProduct = id => { oldEdit(id); const p = products.find(x => x.id === id); cost.value = p && p.cost != null ? p.cost : ''; };
+  const oldReset = window.resetProductForm;
+  window.resetProductForm = () => { oldReset(); cost.value = ''; };
+
+  const card = make('div', { className: 'card' });
+  el('view-rep').prepend(card);
+  const oldRep = window.renderReports;
+  window.renderReports = function () {
+    oldRep();
+    const today = sales.filter(s => new Date(s.id).toDateString() === new Date().toDateString());
+    let total = 0, profit = 0, unknown = 0;
+    today.forEach(s => {
+      total += s.total;
+      profit -= s.discount || 0;
+      s.items.forEach(i => { if (i.cost != null) profit += (i.price - i.cost) * i.qty; else unknown++; });
+    });
+    card.textContent = '';
+    const line = t => card.append(make('div', { textContent: t }));
+    line('مبيعات النهارده: ' + total.toFixed(2));
+    line('ربح النهارده: ' + profit.toFixed(2) + (unknown ? ' (فيه أصناف من غير سعر شرا)' : ''));
+    line('⚠️ النواقص (5 أو أقل):');
+    const low = products.filter(p => p.qty <= 5);
+    low.forEach(p => line('• ' + p.name + ': ' + p.qty));
+    if (!low.length) line('مفيش نواقص');
+  };
 })();
