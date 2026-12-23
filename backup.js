@@ -304,9 +304,41 @@
     button('واتساب', () => sales[0] && sales[0].items.length ? sendSale(sales[0]) : showPosStatus('مفيش فاتورة', true)));
 
   function giveBack(s) {
-    if (!confirm('ترجيع الفاتورة كلها (' + s.total.toFixed(2) + ')؟')) return;
-    s.items.forEach(i => { const p = products.find(x => x.id === i.id); if (p) p.qty += i.qty; });
-    Object.assign(s, { returnedTotal: s.total, returnedItems: s.items, items: [], total: 0, discount: 0 });
+    const list = s.items.map((i, n) => (n + 1) + '- ' + i.name + ' × ' + i.qty).join('\n');
+    const pick = prompt('رقم الصنف المرتجع (أو 0 للفاتورة كلها)\n' + list);
+    if (pick === null || pick.trim() === '') return;
+    const n = Number(pick);
+    let back;
+    if (n === 0) back = s.items.map(i => ({ ...i }));
+    else {
+      const item = s.items[n - 1];
+      if (!item) return alert('رقم غير صحيح');
+      const answer = prompt('الكمية المرتجعة من ' + item.name, item.qty);
+      if (answer === null) return;
+      const qty = Number(answer);
+      if (!(qty > 0 && qty <= item.qty)) return alert('كمية غير صحيحة');
+      back = [{ ...item, qty }];
+    }
+    const sum = list => list.reduce((t, i) => t + i.price * i.qty, 0);
+    const ratio = sum(back) / sum(s.items);
+    const refund = Math.round(s.total * ratio * 100) / 100;
+    if (!confirm('قيمة المرتجع ' + refund.toFixed(2) + '، موافق؟')) return;
+    back.forEach(b => {
+      const p = products.find(x => x.id === b.id);
+      if (p) p.qty = Math.round((p.qty + b.qty) * 1000) / 1000;
+      const line = s.items.find(i => i.id === b.id);
+      line.qty = Math.round((line.qty - b.qty) * 1000) / 1000;
+    });
+    s.items = s.items.filter(i => i.qty > 0);
+    s.discount = Math.round((s.discount || 0) * (1 - ratio) * 100) / 100;
+    s.total = Math.round((s.total - refund) * 100) / 100;
+    s.returnedTotal = (s.returnedTotal || 0) + refund;
+    // مرتجع نقدي لفاتورة قديمة بيتخصم من درج النهارده
+    if ((s.payment || 'نقدي') === 'نقدي' && new Date(s.id).toDateString() !== new Date().toDateString()) {
+      const spent = JSON.parse(localStorage.getItem('pos_expenses') || '[]');
+      spent.push({ note: 'مرتجع فاتورة ' + s.id, amount: refund, at: Date.now() });
+      localStorage.setItem('pos_expenses', JSON.stringify(spent));
+    }
     saveData();
     renderReports();
     renderPosProducts();
@@ -319,7 +351,8 @@
     oldRep();
     document.querySelectorAll('#sales-body tr').forEach((row, i) => {
       const s = sales[i];
-      if (s.returnedItems) return row.cells[0].append(make('div', { textContent: 'مرتجع' }));
+      if (s.returnedTotal) row.cells[0].append(make('div', { textContent: 'مرتجع: ' + s.returnedTotal.toFixed(2) }));
+      if (!s.items.length) return;
       const box = make('div', { className: 'actions' });
       box.append(button('واتساب', () => sendSale(s)), button('مرتجع', () => giveBack(s)));
       row.cells[0].append(box);
@@ -457,5 +490,14 @@
       open = true;
     }
     oldTab(tab);
+  };
+})();
+
+// قبول الأرقام العربية في نوافذ الإدخال
+(function () {
+  const ask = window.prompt.bind(window);
+  window.prompt = (message, value) => {
+    const answer = ask(message, value);
+    return answer === null ? null : answer.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/٫/g, '.');
   };
 })();
